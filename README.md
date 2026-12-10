@@ -161,12 +161,17 @@ new build against the identity that signed the old one.
 `runs-on` is `vars.IOS_RUNS_ON_JSON` of the calling repository, and the
 GitHub-hosted `xcode-27` image when that is empty.
 
-- A **private** project sets the variable to the organisation's own Mac
-  (`["self-hosted","macOS","xcode-27"]`): a hosted macOS minute costs ten on a
-  private repository.
-- A **public** project leaves it empty. The organisation's runners do not
-  serve public repositories, on purpose — a pull request from a fork would run
-  a stranger's code on that Mac — and hosted macOS minutes are free there.
+A project sets the variable to the organisation's own Mac
+(`["self-hosted","macOS","xcode-27"]`): a hosted macOS minute costs ten on a
+private repository, and a hosted runner is not always there to be had.
+
+**For a public project that takes two settings, and the second is what makes
+it safe.** The organisation's runner group has to allow public repositories,
+and the repository has to require approval before a workflow from an outside
+contributor runs (Settings → Actions → General → *Require approval for all
+external contributors*). A pull request from a fork can rewrite a workflow to
+ask for that Mac; with the approval in place nothing of a stranger's runs
+there until somebody has read it and pressed the button.
 
 On a Mac of our own the process uses the Xcode that is selected, expects
 `xcodegen` to be installed, puts the certificates in a keychain of the run's

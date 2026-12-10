@@ -115,9 +115,9 @@ jobs:
     timeout-minutes: 60
     # Defaulted rather than hardcoded, so pointing IOS_RUNS_ON_JSON at the
     # organisation's own Mac stops these minutes costing anything. The variable
-    # is read from the calling repository, and a public one must not set it:
-    # the organisation's runners do not serve public repositories, on purpose,
-    # and macOS minutes are free there anyway.
+    # is read from the calling repository. A public one may set it only while
+    # it requires approval before an outside contributor's workflow runs —
+    # see "Where it runs" in the README.
     #
     # `xcode-27` and not `macos-latest`: Apple answered kinobox build 241 with
     # ITMS-90725, and `macos-latest` is the macos-26 image, which carries seven
