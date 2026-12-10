@@ -205,7 +205,7 @@ The `.p8` belongs in `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, mode
 |---|---|
 | `testflight`, iOS | in use: kinobox, filmslot, apdx, on GitHub's runners and on the organisation's own |
 | `testflight`, macOS | written, not run. The first Mac App Store upload through it will find what it got wrong |
-| `github` | written, not run |
+| `github` | run once: nanodla 1.0.0, signed, notarized and attached to a draft release from the organisation's own Mac (2026-12-10). No tagged release has gone through it yet |
 
 A line moves up this table when a project has shipped through it, and not
 before.
