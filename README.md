@@ -203,67 +203,10 @@ words rather than failing on it.
 | `ASC_KEY_P8` | the App Store Connect `.p8`, base64. Uploads to TestFlight, authorises the provisioning profile, and is what `notarytool` takes | both |
 | `IOS_DIST_CERT_P12`, `IOS_DIST_CERT_PASSWORD` | an *Apple Distribution* certificate with its key, base64, and the password it was exported with. Signs for the App Store, iOS and Mac alike — the name is history | `testflight` |
 | `IOS_DEV_CERT_P12`, `IOS_DEV_CERT_PASSWORD` | an *Apple Development* certificate. Xcode archives with a development identity and the export re-signs; without this one the archive asks Apple for another, and an individual account is allowed two | `testflight` |
-| `MAC_INSTALLER_CERT_P12`, `MAC_INSTALLER_CERT_PASSWORD` | a *3rd Party Mac Developer Installer* certificate. Signs the `.pkg` a Mac App Store upload is | `testflight`, macOS |
-| `MAC_DEVID_CERT_P12`, `MAC_DEVID_CERT_PASSWORD` | a *Developer ID Application* certificate. Signs what does not go through the store | `github` |
-
-Where they come from is not this repository's business: `xdevapp/ci` holds one
-sealed copy of each and writes them to the projects.
-
-**Developer ID is the one never to re-issue lightly.** Revoking it stops every
-copy already downloaded from opening, and an app that updates itself checks the
-new build against the identity that signed the old one.
-
-## Where it runs
-
-`runs-on` is `vars.IOS_RUNS_ON_JSON` of the calling repository, and the
-GitHub-hosted `xcode-27` image when that is empty.
-
-A project sets the variable to the organisation's own Mac
-(`["self-hosted","macOS","xcode-27"]`): a hosted macOS minute costs ten on a
-private repository, and a hosted runner is not always there to be had.
-
-**For a public project that takes two settings, and the second is what makes
-it safe.** The organisation's runner group has to allow public repositories,
-and the repository has to require approval before a workflow from an outside
-contributor runs (Settings → Actions → General → *Require approval for all
-external contributors*). A pull request from a fork can rewrite a workflow to
-ask for that Mac; with the approval in place nothing of a stranger's runs
-there until somebody has read it and pressed the button.
-
-On a Mac of our own the process uses the Xcode that is selected, expects
-`xcodegen` to be installed, puts the certificates in a keychain of the run's
-own, and removes only what it wrote.
-
-## By hand
-
-The scripts are the ones the runner uses, so a build on a laptop is the same
-process. From the directory that holds `project.yml`:
-
-```sh
-# to TestFlight (without ASC_KEY_ID and ASC_ISSUER_ID it archives and stops)
-APP_SCHEME=Kinobox APP_BUILD_SETTINGS=KINOBOX_DEVICE_TOKEN= \
-  ~/Code/release/actions/release-app/release-testflight.sh
-
-# a notarized Mac build into ./dist, signed with the Developer ID in the keychain
-ASC_KEY_ID=... ASC_ISSUER_ID=... APP_SCHEME=nanoDLA \
-  ~/Code/release/actions/release-app/release-github.sh dist
-
-# the same without a certificate: signed to run locally, for looking at
-ALLOW_ADHOC=true APP_SCHEME=nanoDLA \
-  ~/Code/release/actions/release-app/release-github.sh dist
-```
-
-The `.p8` belongs in `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, mode
-600, where `altool` and these scripts look for it.
-
-## What has been exercised
-
-| | |
-|---|---|
-| `testflight`, iOS | in use: kinobox, filmslot, apdx, on GitHub's runners and on the organisation's own |
-| `testflight`, macOS | written, not run. The first Mac App Store upload through it will find what it got wrong |
-| `github` | run once: nanodla 1.0.0, signed, notarized and attached to a draft release from the organisation's own Mac (2026-12-10). No tagged release has gone through it yet |
-| `check-app.yml` | written, not run |
+| `MAC_INSTALLER_CERT_P12`, `MAC_INSTALLER_CERT_PASSWORD` | a *3rd Party Mac Developer Installer* certificate. Signs the `.pkg` a Mac App Store upload is | `testflight`, macOS | in use: dps-150 1.0.1, the sandboxed build, uploaded from the organisation's own Mac (2026-12-10) |
+| `github` | in use: dps-150 1.0.1 and nanodla 0.1.0, signed, notarized and published for a tag |
+| `check-app.yml` | in use: nanodla, dps-150 and SerialDeck, on the organisation's own Mac |
+| `auto-version` | written, not run: no push has made a release yet |
 
 A line moves up this table when a project has shipped through it, and not
 before.
