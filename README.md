@@ -50,17 +50,22 @@ jobs:
     secrets: inherit
 ```
 
-A public Mac app that is released by tagging it:
+A public Mac app, released by every push to `master` that changes it:
 
 ```yaml
 # .github/workflows/release.yml in the app's repository
 name: Release
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
-  workflow_dispatch:
+    branches: [master]
+    paths:                       # only what the bundle is built from
+      - "Sources/**"
+      - "Resources/**"
+      - "project.yml"
+      - "Package.swift"
+  workflow_dispatch:             # the button makes a draft release
 permissions:
-  contents: write                # create the release and attach the files
+  contents: write                # create the release, and its tag
 concurrency:
   group: release
   cancel-in-progress: false
@@ -71,6 +76,7 @@ jobs:
       scheme: nanoDLA
       platform: macos
       channels: github           # or "github testflight" for the Mac App Store too
+      auto-version: true         # the next patch version, by itself
     secrets: inherit
 ```
 
@@ -131,17 +137,38 @@ so a project's checks reach that Mac by coming through this file.
   both channels. App Store Connect refuses a number it has seen, and a counter
   that only goes up needs nothing stored. That is why the checkout is not
   shallow, and why a caller serialises its runs with `concurrency`.
-- The **version** is the tag when the run is for a tag `vX.Y.Z`, and
-  `MARKETING_VERSION` from `project.yml` otherwise. So a Mac app is released by
-  tagging it, and an iOS app that ships on every push bumps `project.yml` when
-  it wants a new version.
+- The **version** is decided once per run, for every channel of it:
 
-The `github` channel publishes to the release `v<version>`. A run for a tag
-publishes it outright. A run started by the button has no tag, so it makes a
-**draft**: the files are there to download and look at, nothing is announced,
-and the tag does not exist until the draft is published by hand — which is also
-how the channel is exercised without shipping anything. A run started again
-finds the release and replaces the files.
+  | The run | Its version |
+  |---|---|
+  | for a tag `vX.Y.Z` | the tag |
+  | with `auto-version: true` | the newest `vX.Y.Z` tag with its patch raised by one — or `MARKETING_VERSION` from `project.yml`, when that is higher |
+  | otherwise | `MARKETING_VERSION` from `project.yml` |
+
+`auto-version` is what makes a push a release. Nobody places a tag: the
+`github` channel publishes `v<version>` and creates the tag at the commit it
+built, and the next push counts on from it. A minor or major version is
+started in `project.yml` — write `1.1.0` there and the next release is 1.1.0,
+the one after it 1.1.1. Before the first release the version is the one
+written down. A run started again for a commit that already has its release
+keeps that version and replaces the files.
+
+It was added on 2026-12-10, a day on which a tag was placed by hand three
+times on the wrong commit. A tag still works, for the project that wants to
+decide: it is the version, and it publishes.
+
+Whether the `github` channel publishes or leaves a **draft**:
+
+| The run was started by | The release is |
+|---|---|
+| a tag | published |
+| a push, with `auto-version` | published |
+| the button | a draft |
+
+A draft has its files to download and look at; nothing is announced, and the
+tag does not exist until it is published — by hand, or by the next push,
+which finds the draft and publishes it. It is also how the channel is
+exercised without shipping anything.
 
 ## What the `github` channel leaves on the release
 

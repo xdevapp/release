@@ -81,6 +81,10 @@ on:
         description: A command that prints the release notes for $VERSION. Empty leaves them to GitHub.
         default: ""
         type: string
+      auto-version:
+        description: Give a run that no tag started the next patch version, so that a push is a release.
+        default: false
+        type: boolean
       allow-adhoc:
         description: Build for GitHub without a Developer ID certificate, and publish nothing.
         default: false
@@ -150,6 +154,7 @@ jobs:
           github-build-settings: ${{ inputs.github-build-settings }}
           github-entitlements: ${{ inputs.github-entitlements }}
           notes-command: ${{ inputs.notes-command }}
+          auto-version: ${{ inputs.auto-version }}
           allow-adhoc: ${{ inputs.allow-adhoc }}
           forbid-info-key: ${{ inputs.forbid-info-key }}
           require-extensions: ${{ inputs.require-extensions }}

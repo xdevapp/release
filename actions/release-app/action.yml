@@ -54,6 +54,15 @@ inputs:
       A command run in app-dir that prints the release notes for the version
       in $VERSION. Empty, or a command that fails, leaves the notes to GitHub.
     default: ""
+  auto-version:
+    description: >
+      Give a run that no tag started the next version by itself: the newest
+      vX.Y.Z tag with its patch number raised by one, or MARKETING_VERSION from
+      project.yml when that is higher (which is how a minor or major version
+      is started). With it a push to the main branch is a release — the
+      GitHub channel publishes it and creates the tag — and nobody has to
+      place a tag by hand.
+    default: "false"
   allow-adhoc:
     description: >
       Let the GitHub build go ahead without a Developer ID certificate: signed
@@ -145,6 +154,7 @@ runs:
       env:
         CHANNELS: ${{ inputs.channels }}
         PLATFORM: ${{ inputs.platform }}
+        AUTO_VERSION: ${{ inputs.auto-version }}
       run: |
         testflight=false
         github=false
@@ -163,17 +173,42 @@ runs:
           echo "the github channel is a Developer ID build, which only a Mac app has" >&2
           exit 1
         fi
-        # One version for every channel of a run. A tag vX.Y.Z decides it, so
-        # that tagging is all a release takes; a run without one (a push, the
-        # button) uses what project.yml says.
+        # One version for every channel of a run, decided here once.
+        #
+        #   a tag vX.Y.Z      the tag is the version.
+        #   auto-version      the next one after the newest tag — see below.
+        #   otherwise         what project.yml says (an iOS app that ships on
+        #                     every push bumps it there when it wants to).
+        base=$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
         version=""
         if [ "$GITHUB_REF_TYPE" = tag ]; then
           case $GITHUB_REF_NAME in
             v[0-9]*.[0-9]*.[0-9]*) version=${GITHUB_REF_NAME#v} ;;
             *) echo "the tag $GITHUB_REF_NAME is not vX.Y.Z" >&2; exit 1 ;;
           esac
+        elif [ "$AUTO_VERSION" = true ]; then
+          is_version() { printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; }
+          is_version "$base" || { echo "auto-version needs MARKETING_VERSION in project.yml to be X.Y.Z, not '$base'" >&2; exit 1; }
+          # A run started again for a commit that already has its release keeps
+          # that version: the files are replaced, not released a second time
+          # under the next number.
+          here=$(git tag --points-at HEAD | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | sort -V | tail -1)
+          newest=$(git tag --list 'v[0-9]*' | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | sort -V | tail -1)
+          if [ -n "$here" ]; then
+            version=$here
+          elif [ -z "$newest" ]; then
+            # Nothing released yet: the first version is the one written down.
+            version=$base
+          else
+            next="${newest%.*}.$(( ${newest##*.} + 1 ))"
+            # The higher of the two. project.yml is where a minor or a major
+            # version is started: write 1.1.0 there and the next release is
+            # 1.1.0, the one after it 1.1.1.
+            version=$(printf '%s\n%s\n' "$next" "$base" | sort -V | tail -1)
+          fi
+          echo "newest tag: ${newest:-none}; project.yml: $base; this commit's tag: ${here:-none}"
         else
-          version=$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
+          version=$base
         fi
         [ -n "$version" ] || { echo "no version: no vX.Y.Z tag, and no MARKETING_VERSION in project.yml" >&2; exit 1; }
         echo "channels:$( [ "$github" = true ] && echo ' github' )$( [ "$testflight" = true ] && echo ' testflight' ), version $version"
@@ -416,23 +451,34 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         VERSION: ${{ steps.plan.outputs.version }}
         NOTES_COMMAND: ${{ inputs.notes-command }}
+        AUTO_VERSION: ${{ inputs.auto-version }}
       run: |
         tag="v$VERSION"
         files=("$RUNNER_TEMP"/github-release/*)
+        # Published, or left as a draft? A tag is somebody saying "this is the
+        # release", and so is a push to the main branch of a project that asked
+        # for auto-version. A run started by the button has nobody saying that,
+        # so what it makes is a draft: the files are there to download and look
+        # at, nothing is announced, and no tag exists until the draft is
+        # published — by hand, or by the next push, which finds it. It is also
+        # how the channel is exercised without shipping anything.
+        draft=true
+        if [ "$GITHUB_REF_TYPE" = tag ]; then draft=false; fi
+        if [ "$AUTO_VERSION" = true ] && [ "$GITHUB_EVENT_NAME" = push ]; then draft=false; fi
         # A run started again after a later step failed finds its release
         # already there: the files are replaced and the notes left alone.
         if gh release view "$tag" >/dev/null 2>&1; then
           gh release upload "$tag" "${files[@]}" --clobber
+          if [ "$draft" = false ] && [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ]; then
+            # A draft the button left, and now a run that publishes: the tag is
+            # created here, at the commit that was actually built.
+            gh release edit "$tag" --draft=false --target "$GITHUB_SHA"
+          fi
         else
           args=(--title "$tag" --target "$GITHUB_SHA")
-          # A tag is somebody saying "this is the release". A run started by
-          # the button has nobody saying that, so what it makes is a draft:
-          # the files are there to download and look at, nothing is announced
-          # and no tag exists until the draft is published by hand. It is also
-          # how the channel is exercised without shipping anything.
-          if [ "$GITHUB_REF_TYPE" != tag ]; then
+          if [ "$draft" = true ]; then
             args+=(--draft)
-            echo "::notice title=Draft release::$tag was created as a draft, because this run was not started by a tag. Publish it on the Releases page, or delete it."
+            echo "::notice title=Draft release::$tag was created as a draft, because this run was started by hand. Publish it on the Releases page, or delete it."
           fi
           notes="$RUNNER_TEMP/release-notes.md"
           if [ -n "$NOTES_COMMAND" ] && sh -c "$NOTES_COMMAND" > "$notes" && [ -s "$notes" ]; then
