@@ -36,7 +36,8 @@ jobs:
         run: |
           ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' \
             actions/release-app/action.yml \
-            .github/workflows/release-app.yml .github/workflows/check.yml
+            .github/workflows/release-app.yml .github/workflows/check-app.yml \
+            .github/workflows/check.yml
 
       - name: Every input the workflow passes is one the action takes
         # The two lists are kept by hand, and an input the action does not

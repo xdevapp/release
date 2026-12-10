@@ -1,0 +1,155 @@
+name: Check an app
+
+# The other half of release-app.yml: what runs on every push and pull request,
+# where that one runs when something is published. It tests the app and builds
+# it, signs nothing and needs no secret.
+#
+#   jobs:
+#     check:
+#       uses: xdevapp/release/.github/workflows/check-app.yml@v1
+#       with:
+#         scheme: nanoDLA
+#         platform: macos
+#         configurations: Release AppStore
+#
+# It exists so that a project's checks can run on the organisation's own Mac.
+# That Mac's runner group serves only the workflows of this repository, by
+# name: a job in a project's own ci.yml asking for it would wait and be
+# cancelled, and one sent to GitHub's macOS runners instead waited for them
+# all day on 2026-12-10. A project's checks therefore come through here.
+#
+# A pull request from a fork reaches this as well, which is why a public
+# project has to require approval before an outside contributor's workflow
+# runs — see "Where it runs" in the README. Nothing here holds a secret, but
+# the build runs the pull request's code.
+
+on:
+  workflow_call:
+    inputs:
+      scheme:
+        description: The xcodebuild scheme.
+        required: true
+        type: string
+      platform:
+        description: ios or macos.
+        default: "ios"
+        type: string
+      app-dir:
+        description: The directory holding project.yml.
+        default: "."
+        type: string
+      project:
+        description: The .xcodeproj. Defaults to "<scheme>.xcodeproj".
+        default: ""
+        type: string
+      prepare-command:
+        description: A command run in app-dir before anything is built.
+        default: ""
+        type: string
+      test-command:
+        description: >
+          What runs the tests, in app-dir. Empty runs the default: `swift test`
+          for macOS when there is a Package.swift, the scheme's tests on a
+          simulator for iOS.
+        default: ""
+        type: string
+      configurations:
+        description: >
+          The build configurations to build, space-separated. An app that
+          ships two ways builds both (dps-150: "Release AppStore").
+        default: "Release"
+        type: string
+      check-command:
+        description: >
+          A command run in app-dir after the builds, for what only the project
+          knows to look for in its bundle. Each build is in
+          build/Build/Products/<configuration>/.
+        default: ""
+        type: string
+
+jobs:
+  check:
+    name: Test and build
+    timeout-minutes: 40
+    # The same variable, and the same fallback, as the release.
+    runs-on: ${{ fromJSON(vars.IOS_RUNS_ON_JSON || '["xcode-27"]') }}
+    steps:
+      - name: Checkout the app
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install xcodegen
+        run: command -v xcodegen || brew install xcodegen
+
+      - name: Use the newest Xcode the runner has
+        # As the release does, and for its reasons: a hosted image's default
+        # Xcode is not its newest, and a Mac of our own has no versioned
+        # bundles and keeps the one it has selected.
+        run: |
+          newest=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true)
+          if [ -n "$newest" ]; then
+            sudo xcode-select -s "$newest"
+          fi
+          xcodebuild -version
+
+      - name: Prepare the project
+        if: inputs.prepare-command != ''
+        working-directory: ${{ inputs.app-dir }}
+        run: ${{ inputs.prepare-command }}
+
+      - name: Tests
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+          APP_SCHEME: ${{ inputs.scheme }}
+          APP_PLATFORM: ${{ inputs.platform }}
+        run: |
+          if [ -n "$TEST_COMMAND" ]; then
+            sh -ec "$TEST_COMMAND"
+          elif [ "$APP_PLATFORM" = macos ]; then
+            if [ -f Package.swift ]; then
+              swift test
+            else
+              echo "no Package.swift here and no test-command: nothing to test"
+            fi
+          else
+            # The simulator is chosen by asking rather than by name; the
+            # picker is the release action's, and its repository is not
+            # checked out here, so it is fetched, at the tag callers use.
+            xcodegen generate
+            curl -fsSL "https://raw.githubusercontent.com/xdevapp/release/v1/actions/release-app/pick-simulator.py" -o "$RUNNER_TEMP/pick-simulator.py"
+            device=$(xcrun simctl list devices available -j | python3 "$RUNNER_TEMP/pick-simulator.py")
+            echo "testing on $device"
+            xcodebuild -scheme "$APP_SCHEME" \
+              -destination "platform=iOS Simulator,name=$device" \
+              -derivedDataPath "$RUNNER_TEMP/dd" test
+          fi
+
+      - name: Build
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          APP_SCHEME: ${{ inputs.scheme }}
+          APP_PLATFORM: ${{ inputs.platform }}
+          APP_PROJECT: ${{ inputs.project }}
+          CONFIGURATIONS: ${{ inputs.configurations }}
+        run: |
+          xcodegen generate
+          # A Mac app is signed to run locally, as its project.yml says, so
+          # that its entitlements are in the result to be looked at. An iOS
+          # app would need a profile to be signed at all, and is not.
+          case $APP_PLATFORM in
+            macos) destination='generic/platform=macOS'; signing="" ;;
+            *)     destination='generic/platform=iOS';   signing="CODE_SIGNING_ALLOWED=NO" ;;
+          esac
+          for configuration in $CONFIGURATIONS; do
+            echo "::group::$configuration"
+            # shellcheck disable=SC2086 # $signing is one setting or nothing
+            xcodebuild -project "${APP_PROJECT:-$APP_SCHEME.xcodeproj}" -scheme "$APP_SCHEME" \
+              -configuration "$configuration" -destination "$destination" \
+              -derivedDataPath build -quiet $signing build
+            echo "::endgroup::"
+          done
+
+      - name: The project's own checks
+        if: inputs.check-command != ''
+        working-directory: ${{ inputs.app-dir }}
+        run: ${{ inputs.check-command }}

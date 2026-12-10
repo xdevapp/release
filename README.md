@@ -95,6 +95,36 @@ sentence:
 - **`@v1` moves.** A change here reaches every project at once, which is the
   intent and also the risk: run one project's button before moving the tag.
 
+## Checking an app on every push
+
+`release-app.yml` runs when something is published. Its other half,
+`check-app.yml`, is what a project runs on every push and pull request: the
+tests, then a build of each configuration, signing nothing and needing no
+secret.
+
+```yaml
+# .github/workflows/ci.yml in the app's repository
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: xdevapp/release/.github/workflows/check-app.yml@v1
+    with:
+      scheme: nanoDLA
+      platform: macos
+      configurations: Release AppStore
+      check-command: test -f build/Build/Products/Release/nanoDLA.app/Contents/Resources/AppIcon.icns
+```
+
+It is here, rather than a few lines of shell in each project, for one reason:
+the organisation's Mac serves only the workflows of this repository, by name,
+so a project's checks reach that Mac by coming through this file.
+
 ## Version and build number
 
 - The **build number** is the commit count (`git rev-list --count HEAD`), for
@@ -206,6 +236,7 @@ The `.p8` belongs in `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, mode
 | `testflight`, iOS | in use: kinobox, filmslot, apdx, on GitHub's runners and on the organisation's own |
 | `testflight`, macOS | written, not run. The first Mac App Store upload through it will find what it got wrong |
 | `github` | run once: nanodla 1.0.0, signed, notarized and attached to a draft release from the organisation's own Mac (2026-12-10). No tagged release has gone through it yet |
+| `check-app.yml` | written, not run |
 
 A line moves up this table when a project has shipped through it, and not
 before.
