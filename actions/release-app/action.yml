@@ -425,6 +425,15 @@ runs:
           gh release upload "$tag" "${files[@]}" --clobber
         else
           args=(--title "$tag" --target "$GITHUB_SHA")
+          # A tag is somebody saying "this is the release". A run started by
+          # the button has nobody saying that, so what it makes is a draft:
+          # the files are there to download and look at, nothing is announced
+          # and no tag exists until the draft is published by hand. It is also
+          # how the channel is exercised without shipping anything.
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            args+=(--draft)
+            echo "::notice title=Draft release::$tag was created as a draft, because this run was not started by a tag. Publish it on the Releases page, or delete it."
+          fi
           notes="$RUNNER_TEMP/release-notes.md"
           if [ -n "$NOTES_COMMAND" ] && sh -c "$NOTES_COMMAND" > "$notes" && [ -s "$notes" ]; then
             args+=(--notes-file "$notes")

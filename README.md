@@ -106,8 +106,11 @@ sentence:
   tagging it, and an iOS app that ships on every push bumps `project.yml` when
   it wants a new version.
 
-The `github` channel publishes to the release `v<version>`, creating it (and
-the tag, at the commit being built) if it is not there. A run started again
+The `github` channel publishes to the release `v<version>`. A run for a tag
+publishes it outright. A run started by the button has no tag, so it makes a
+**draft**: the files are there to download and look at, nothing is announced,
+and the tag does not exist until the draft is published by hand — which is also
+how the channel is exercised without shipping anything. A run started again
 finds the release and replaces the files.
 
 ## What the `github` channel leaves on the release
