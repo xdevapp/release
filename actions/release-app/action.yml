@@ -1,0 +1,490 @@
+name: Release an app
+description: >
+  Builds an iOS or macOS app with the newest Xcode the runner has, checks its
+  tests, signs it with the organisation's certificates and publishes it: to
+  TestFlight, to a GitHub release as a notarized Developer ID build, or both.
+  The scripts it runs are in this directory, which is why this is an action and
+  not a block of shell in a workflow: a composite action's own repository is
+  fetched for it, so nothing needs a token to read it.
+
+inputs:
+  app-dir:
+    description: The directory holding project.yml, relative to the checkout.
+    default: "."
+  scheme:
+    description: The xcodebuild scheme.
+    required: true
+  platform:
+    description: ios or macos.
+    default: "ios"
+  channels:
+    description: >
+      Where the build goes, space-separated: "testflight" (App Store Connect),
+      "github" (a Developer ID signed, notarized .dmg and .zip attached to a
+      GitHub release; macOS only), or both.
+    default: "testflight"
+  project:
+    description: The .xcodeproj. Defaults to "<scheme>.xcodeproj".
+    default: ""
+  build-settings:
+    description: >
+      Extra xcodebuild settings for the TestFlight archive, word-split (kinobox
+      passes KINOBOX_DEVICE_TOKEN= to keep the owner's token out of a tester's
+      build).
+    default: ""
+  testflight-configuration:
+    description: >
+      The build configuration the TestFlight archive uses. An app that ships
+      two ways keeps the store build as its own (dps-150: AppStore, sandboxed).
+    default: "Release"
+  github-configuration:
+    description: The build configuration the GitHub build uses.
+    default: "Release"
+  github-build-settings:
+    description: Extra xcodebuild settings for the GitHub build, word-split.
+    default: ""
+  github-entitlements:
+    description: >
+      An entitlements file the GitHub build is signed with, relative to
+      app-dir. Empty signs with none, which is right for an app that is not
+      sandboxed.
+    default: ""
+  notes-command:
+    description: >
+      A command run in app-dir that prints the release notes for the version
+      in $VERSION. Empty, or a command that fails, leaves the notes to GitHub.
+    default: ""
+  allow-adhoc:
+    description: >
+      Let the GitHub build go ahead without a Developer ID certificate: signed
+      to run locally, not notarized, and NOT published. For exercising the
+      build; never a release.
+    default: "false"
+  github-token:
+    description: The token that creates the GitHub release (github.token).
+    default: ""
+  forbid-info-key:
+    description: >
+      An Info.plist key that must not reach the bundle. Checked in the app and
+      in every extension it carries.
+    default: ""
+  require-extensions:
+    description: >
+      Extensions that must be in the archive, by name without ".appex",
+      space-separated (apdx passes ApdxShare).
+    default: ""
+  prepare-command:
+    description: >
+      A command run in app-dir before anything is built. kinobox writes the
+      git-ignored Local.xcconfig that xcodegen insists on.
+    default: ""
+  run-tests:
+    description: >
+      Run the tests before signing anything: the scheme's, on a simulator, for
+      iOS; the Swift package's (`swift test`) for macOS.
+    default: "false"
+  require-upload:
+    description: >
+      Fail when the App Store Connect credentials are missing, instead of
+      building without signing. What a manual run wants and a push does not.
+    default: "true"
+  asc-key-id:
+    description: App Store Connect key id (a variable, not a secret).
+    default: ""
+  asc-issuer-id:
+    description: App Store Connect issuer id (a variable, not a secret).
+    default: ""
+  asc-key-p8:
+    description: The .p8 key, base64.
+    default: ""
+  dist-cert-p12:
+    description: The Apple Distribution certificate and key, base64.
+    default: ""
+  dist-cert-password:
+    description: Its password.
+    default: ""
+  dev-cert-p12:
+    description: The Apple Development certificate and key, base64.
+    default: ""
+  dev-cert-password:
+    description: Its password.
+    default: ""
+  devid-cert-p12:
+    description: The Developer ID Application certificate and key, base64.
+    default: ""
+  devid-cert-password:
+    description: Its password.
+    default: ""
+  installer-cert-p12:
+    description: >
+      The Mac installer certificate and key (3rd Party Mac Developer
+      Installer), base64. Signs the .pkg a Mac App Store upload is.
+    default: ""
+  installer-cert-password:
+    description: Its password.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install xcodegen
+      # Checked first so a self-hosted Mac that already has it pays nothing.
+      shell: bash
+      run: command -v xcodegen || brew install xcodegen
+
+    - name: Prepare the project
+      if: inputs.prepare-command != ''
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      run: ${{ inputs.prepare-command }}
+
+    - name: Decide what this run publishes
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        CHANNELS: ${{ inputs.channels }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        testflight=false
+        github=false
+        for channel in $CHANNELS; do
+          case $channel in
+            testflight) testflight=true ;;
+            github)     github=true ;;
+            *) echo "channels takes testflight and github, not '$channel'" >&2; exit 1 ;;
+          esac
+        done
+        if [ "$testflight" = false ] && [ "$github" = false ]; then
+          echo "channels is empty: nothing to publish" >&2
+          exit 1
+        fi
+        if [ "$github" = true ] && [ "$PLATFORM" != macos ]; then
+          echo "the github channel is a Developer ID build, which only a Mac app has" >&2
+          exit 1
+        fi
+        # One version for every channel of a run. A tag vX.Y.Z decides it, so
+        # that tagging is all a release takes; a run without one (a push, the
+        # button) uses what project.yml says.
+        version=""
+        if [ "$GITHUB_REF_TYPE" = tag ]; then
+          case $GITHUB_REF_NAME in
+            v[0-9]*.[0-9]*.[0-9]*) version=${GITHUB_REF_NAME#v} ;;
+            *) echo "the tag $GITHUB_REF_NAME is not vX.Y.Z" >&2; exit 1 ;;
+          esac
+        else
+          version=$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
+        fi
+        [ -n "$version" ] || { echo "no version: no vX.Y.Z tag, and no MARKETING_VERSION in project.yml" >&2; exit 1; }
+        echo "channels:$( [ "$github" = true ] && echo ' github' )$( [ "$testflight" = true ] && echo ' testflight' ), version $version"
+        {
+          echo "testflight=$testflight"
+          echo "github=$github"
+          echo "version=$version"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Build with the newest Xcode the runner has
+      # A runner image's default Xcode is not its newest, and that is what this
+      # step is about. The xcode-27 image carries 27.0, 27.1 and 27.2 and
+      # selects 27.1; this takes 27.2, which is the newest SDK Apple has
+      # released and the one the owner's own Mac builds with.
+      #
+      # It picks the newest installed rather than naming a version, so an image
+      # rotation that adds 27.3 is picked up with nobody watching for it. Betas
+      # are skipped — Apple does not accept a build from one — and an image with
+      # no versioned bundles at all keeps whatever is selected rather than
+      # failing, which is what a self-hosted Mac is likely to look like.
+      #
+      # It also says so when the SDK is still too old, because the alternative
+      # is finding out from an email about a build that was already accepted.
+      # Apple answered kinobox build 241 with ITMS-90725 on 2026-12-03: iOS 27
+      # or later from April 2027. A warning here is in the run that made it.
+      shell: bash
+      run: |
+        # `|| true`, because this shell runs with -e and pipefail: on a Mac
+        # with no /Applications/Xcode_*.app the ls fails, the assignment fails
+        # with it, and the step died here without a word — which is the very
+        # case the comment above promises to tolerate. The organisation's own
+        # runner found that on its first job, 2026-12-10.
+        newest=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -vi beta | sort -V | tail -1 || true)
+        if [ -n "$newest" ]; then
+          sudo xcode-select -s "$newest"
+        fi
+        xcodebuild -version
+        sdk=$(xcodebuild -showsdks | sed -n 's/.*-sdk iphoneos\([0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
+        echo "newest iOS SDK here: ${sdk:-unknown}"
+        if [ "${sdk%%.*}" -lt 27 ] 2>/dev/null; then
+          echo "::warning title=iOS SDK too old for April 2027::Built with the iOS $sdk SDK. Apple requires iOS 27 or later from April 2027 (ITMS-90725). This runner has no Xcode 27 on it: check what the runner label resolves to."
+        fi
+
+    - name: Check the app builds and its tests pass
+      # Before anything is signed or uploaded. A broken build should fail here
+      # rather than halfway through an archive. The simulator is chosen by
+      # asking rather than by name — see pick-simulator.py beside this file.
+      if: inputs.run-tests == 'true' && inputs.platform == 'ios'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      run: |
+        picker="$GITHUB_ACTION_PATH/pick-simulator.py"
+        # The picker's own assertions, run where they can fail: a check that
+        # nothing invokes is not a check.
+        python3 "$picker" --check
+        device=$(xcrun simctl list devices available -j | python3 "$picker")
+        echo "testing on $device"
+        xcodebuild -scheme "${{ inputs.scheme }}" \
+          -destination "platform=iOS Simulator,name=$device" \
+          -derivedDataPath "$RUNNER_TEMP/dd" test
+
+    - name: Check the Swift package's tests pass
+      # A Mac app here keeps what can be tested without a window in a Swift
+      # package beside the app, and `swift test` runs it with no project at all.
+      if: inputs.run-tests == 'true' && inputs.platform == 'macos'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      run: |
+        if [ -f Package.swift ]; then
+          swift test
+        else
+          echo "no Package.swift here: nothing to test"
+        fi
+
+    - name: Decide whether this run can upload
+      id: creds
+      if: steps.plan.outputs.testflight == 'true'
+      shell: bash
+      env:
+        ASC_KEY_ID: ${{ inputs.asc-key-id }}
+        ASC_ISSUER_ID: ${{ inputs.asc-issuer-id }}
+        ASC_KEY_P8: ${{ inputs.asc-key-p8 }}
+        CERT_P12: ${{ inputs.dist-cert-p12 }}
+      run: |
+        missing=""
+        [ -n "$ASC_KEY_ID" ]    || missing="$missing ASC_KEY_ID"
+        [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+        [ -n "$ASC_KEY_P8" ]    || missing="$missing ASC_KEY_P8"
+        [ -n "$CERT_P12" ]      || missing="$missing IOS_DIST_CERT_P12"
+        if [ -n "$missing" ]; then
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          # "Empty or absent", because the two look identical here and a secret
+          # is very easy to set to nothing: `base64 missing.p12 | gh secret set
+          # X` reports success and stores an empty string. Two of the four are
+          # variables rather than secrets — the key id and the issuer id open
+          # nothing without the .p8, and a variable can be read back, which is
+          # what lets another project copy them instead of hunting the issuer id
+          # down in App Store Connect again. Hence not "secrets" here.
+          echo "::warning title=Not uploaded::The app was built but not signed or sent to TestFlight. Empty or absent:$missing"
+          if [ "${{ inputs.require-upload }}" = "true" ]; then
+            echo "A run asked for an upload and cannot do one." >&2
+            exit 1
+          fi
+        else
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Import the signing certificates
+      if: steps.creds.outputs.ready == 'true' || steps.plan.outputs.github == 'true'
+      shell: bash
+      env:
+        TESTFLIGHT: ${{ steps.creds.outputs.ready }}
+        CERT_P12: ${{ inputs.dist-cert-p12 }}
+        CERT_PASSWORD: ${{ inputs.dist-cert-password }}
+        DEV_CERT_P12: ${{ inputs.dev-cert-p12 }}
+        DEV_CERT_PASSWORD: ${{ inputs.dev-cert-password }}
+        DEVID_CERT_P12: ${{ inputs.devid-cert-p12 }}
+        DEVID_CERT_PASSWORD: ${{ inputs.devid-cert-password }}
+        INSTALLER_CERT_P12: ${{ inputs.installer-cert-p12 }}
+        INSTALLER_CERT_PASSWORD: ${{ inputs.installer-cert-password }}
+      run: |
+        # A keychain of this run's own, unlocked with a password nobody keeps,
+        # and deleted again at the end whatever happens.
+        keychain="$RUNNER_TEMP/build.keychain-db"
+        password=$(openssl rand -hex 24)
+        echo "::add-mask::$password"
+        echo "BUILD_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+        security create-keychain -p "$password" "$keychain"
+        # Long enough for an archive, so it cannot lock mid-codesign.
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        # Each certificate that was handed over, and only those: a run that
+        # goes to GitHub alone has no use for the distribution one.
+        import_p12() { # $1 = the .p12 in base64, $2 = its password
+          printf '%s' "$1" | base64 --decode > "$RUNNER_TEMP/import.p12"
+          security import "$RUNNER_TEMP/import.p12" -k "$keychain" -P "$2" \
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/productbuild
+          rm -f "$RUNNER_TEMP/import.p12"
+          # Without this codesign asks for permission to use the key, and there
+          # is nobody there to give it.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+        }
+        if [ -n "$CERT_P12" ]; then import_p12 "$CERT_P12" "$CERT_PASSWORD"; fi
+        # What signs a build that does not go through the App Store: the one
+        # certificate of the four that is never re-issued lightly, because
+        # revoking it stops every copy already downloaded from opening.
+        if [ -n "$DEVID_CERT_P12" ]; then import_p12 "$DEVID_CERT_P12" "$DEVID_CERT_PASSWORD"; fi
+        # What signs the .pkg a Mac App Store upload is. Without it the export
+        # asks Apple for one, as it does for a development certificate below.
+        if [ -n "$INSTALLER_CERT_P12" ]; then import_p12 "$INSTALLER_CERT_P12" "$INSTALLER_CERT_PASSWORD"; fi
+        # The development certificate, when one has been handed over. This is
+        # the other half of what release-testflight.sh calls correct where it says the
+        # archive is signed for development: xcodebuild archives with a
+        # development identity and the export re-signs for the App Store. A
+        # keychain holding only the distribution certificate leaves Xcode to ask
+        # Apple for a development one, and an individual account is allowed two.
+        # Both already exist on the owner's Mac, so the request comes back as
+        # "your account has reached the maximum number of certificates" and the
+        # archive stops — with a second error about missing profiles, which is
+        # what the eye goes to and is not the cause. Filmslot was stopped by
+        # exactly this on 2026-11-28. Handing over the certificate that exists
+        # is the fix; revoking one of the two to free a slot would take signing
+        # away from the Mac instead.
+        #
+        # Optional, and noisy when absent, because this is invisible until it is
+        # not: kinobox's releases were green as recently as 2026-11-20 purely
+        # because a slot was still free at the time.
+        if [ -n "$DEV_CERT_P12" ]; then
+          import_p12 "$DEV_CERT_P12" "$DEV_CERT_PASSWORD"
+        elif [ "$TESTFLIGHT" = true ]; then
+          echo "::warning title=No development certificate::The archive will ask Apple for one, and that fails once the account is at its two-certificate limit. Set IOS_DEV_CERT_P12 and IOS_DEV_CERT_PASSWORD."
+        fi
+        # Puts this keychain in front of the ones already there, which have to
+        # stay: quoting the substitution would pass them as one argument.
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+    - name: Write the App Store Connect key where the tools look for it
+      # For both channels: it uploads to TestFlight, and it is what notarytool
+      # takes to have a Developer ID build notarized.
+      if: steps.creds.outputs.ready == 'true' || (steps.plan.outputs.github == 'true' && inputs.asc-key-p8 != '')
+      shell: bash
+      env:
+        ASC_KEY_ID: ${{ inputs.asc-key-id }}
+        ASC_KEY_P8: ${{ inputs.asc-key-p8 }}
+      run: |
+        dir="$HOME/.appstoreconnect/private_keys"
+        mkdir -p "$dir"
+        key="$dir/AuthKey_$ASC_KEY_ID.p8"
+        # On the organisation's own Mac the key may already be there, put by
+        # its owner. Then it is not this run's to write over or to remove.
+        if [ -f "$key" ]; then
+          echo "the key is already on this machine; using it as it is"
+        else
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > "$key"
+          chmod 600 "$key"
+          echo "BUILD_ASC_KEY=$key" >> "$GITHUB_ENV"
+        fi
+
+    # The GitHub channel first, when a run has both. A GitHub release can be
+    # replaced and a build number cannot: if the upload to App Store Connect
+    # went first and this half then failed, the run could not be started again
+    # — the number it would use is spent.
+    - name: Build, sign and notarize for GitHub
+      id: github
+      if: steps.plan.outputs.github == 'true'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        ASC_KEY_ID: ${{ inputs.asc-key-id }}
+        ASC_ISSUER_ID: ${{ inputs.asc-issuer-id }}
+        APP_SCHEME: ${{ inputs.scheme }}
+        APP_PROJECT: ${{ inputs.project }}
+        APP_CONFIGURATION: ${{ inputs.github-configuration }}
+        APP_BUILD_SETTINGS: ${{ inputs.github-build-settings }}
+        APP_ENTITLEMENTS: ${{ inputs.github-entitlements }}
+        APP_VERSION: ${{ steps.plan.outputs.version }}
+        ALLOW_ADHOC: ${{ inputs.allow-adhoc }}
+        HAVE_CERT: ${{ inputs.devid-cert-p12 != '' }}
+      run: |
+        # The identity is taken from this run's keychain when a certificate was
+        # handed over, and from the machine's own otherwise — which on the
+        # organisation's Mac, or a laptop, is where it lives.
+        if [ "$HAVE_CERT" = true ]; then
+          export SIGNING_KEYCHAIN="$BUILD_KEYCHAIN"
+        fi
+        "$GITHUB_ACTION_PATH/release-github.sh" "$RUNNER_TEMP/github-release"
+        if [ "$ALLOW_ADHOC" = true ] && [ "$HAVE_CERT" != true ]; then
+          echo "::warning title=Not published::Built without a Developer ID certificate, so nothing was attached to a release."
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Attach the build to the GitHub release
+      if: steps.plan.outputs.github == 'true' && steps.github.outputs.publish == 'true'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        VERSION: ${{ steps.plan.outputs.version }}
+        NOTES_COMMAND: ${{ inputs.notes-command }}
+      run: |
+        tag="v$VERSION"
+        files=("$RUNNER_TEMP"/github-release/*)
+        # A run started again after a later step failed finds its release
+        # already there: the files are replaced and the notes left alone.
+        if gh release view "$tag" >/dev/null 2>&1; then
+          gh release upload "$tag" "${files[@]}" --clobber
+        else
+          args=(--title "$tag" --target "$GITHUB_SHA")
+          notes="$RUNNER_TEMP/release-notes.md"
+          if [ -n "$NOTES_COMMAND" ] && sh -c "$NOTES_COMMAND" > "$notes" && [ -s "$notes" ]; then
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+          fi
+          gh release create "$tag" "${files[@]}" "${args[@]}"
+        fi
+        echo "published $tag: $(basename -a "${files[@]}" | tr '\n' ' ')"
+
+    - name: Archive and upload to TestFlight
+      if: steps.creds.outputs.ready == 'true'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        ASC_KEY_ID: ${{ inputs.asc-key-id }}
+        ASC_ISSUER_ID: ${{ inputs.asc-issuer-id }}
+        APP_SCHEME: ${{ inputs.scheme }}
+        APP_PLATFORM: ${{ inputs.platform }}
+        APP_PROJECT: ${{ inputs.project }}
+        APP_CONFIGURATION: ${{ inputs.testflight-configuration }}
+        APP_BUILD_SETTINGS: ${{ inputs.build-settings }}
+        APP_FORBID_INFO_KEY: ${{ inputs.forbid-info-key }}
+        APP_REQUIRE_EXTENSIONS: ${{ inputs.require-extensions }}
+        APP_VERSION: ${{ steps.plan.outputs.version }}
+      run: |
+        "$GITHUB_ACTION_PATH/release-testflight.sh" "$RUNNER_TEMP/archive"
+
+    - name: Build only, so a build break is still caught
+      if: steps.plan.outputs.testflight == 'true' && steps.creds.outputs.ready != 'true'
+      shell: bash
+      working-directory: ${{ inputs.app-dir }}
+      env:
+        APP_SCHEME: ${{ inputs.scheme }}
+        APP_PROJECT: ${{ inputs.project }}
+        APP_CONFIGURATION: ${{ inputs.testflight-configuration }}
+        APP_BUILD_SETTINGS: ${{ inputs.build-settings }}
+      run: |
+        echo "Building without signing: this proves the $APP_CONFIGURATION configuration compiles."
+        xcodegen generate
+        # shellcheck disable=SC2086 # deliberately word-split
+        case "${{ inputs.platform }}" in
+          macos) destination='generic/platform=macOS' ;;
+          *)     destination='generic/platform=iOS' ;;
+        esac
+        xcodebuild -project "${APP_PROJECT:-$APP_SCHEME.xcodeproj}" -scheme "$APP_SCHEME" \
+          -configuration "$APP_CONFIGURATION" -destination "$destination" \
+          -derivedDataPath "$RUNNER_TEMP/dd-release" \
+          ${APP_BUILD_SETTINGS:-} CODE_SIGNING_ALLOWED=NO build
+
+    - name: Take the keychain away again
+      if: always()
+      shell: bash
+      run: |
+        if [ -n "${BUILD_KEYCHAIN:-}" ] && [ -f "$BUILD_KEYCHAIN" ]; then
+          security delete-keychain "$BUILD_KEYCHAIN" || true
+        fi
+        # Only the file this run wrote. This used to remove the whole
+        # directory, which costs nothing on a hosted runner that is thrown away
+        # and would take every key its owner keeps there on a Mac of our own.
+        if [ -n "${BUILD_ASC_KEY:-}" ]; then
+          rm -f "$BUILD_ASC_KEY"
+        fi

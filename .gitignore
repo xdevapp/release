@@ -1,0 +1,11 @@
+.DS_Store
+# This repository is public: nothing that signs or unlocks anything belongs in
+# it. The check workflow refuses these as well, because an ignore file is one
+# `git add -f` away from being no guard at all.
+*.p12
+*.p8
+*.enc
+*.pem
+*.mobileprovision
+*.provisionprofile
+secrets/

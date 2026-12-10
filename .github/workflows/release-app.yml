@@ -1,0 +1,173 @@
+name: Release an app
+
+# The build-and-publish process for every app in the organisation, iOS or
+# macOS, private or public. A project attaches to it in about twenty lines:
+#
+#   jobs:
+#     release:
+#       uses: xdevapp/release/.github/workflows/release-app.yml@v1
+#       with:
+#         scheme: Kinobox
+#         app-dir: ios
+#       secrets: inherit
+#
+# It publishes through two channels, and a project names the ones it wants:
+#
+#   testflight  an Xcode archive, signed for the App Store and uploaded to App
+#               Store Connect. iOS and macOS. The default.
+#   github      a Developer ID signed, notarized build attached to a GitHub
+#               release as a .dmg and a .zip. macOS, for an app that is public.
+#
+# Two mechanisms, for one reason each. This workflow is where `secrets:
+# inherit` can be used, which is what keeps the signing secrets out of every
+# caller. The action it calls is where the shell lives, because a composite
+# action's own repository is fetched to run it.
+#
+# This repository is public so that a public project can call it: a private
+# repository's actions reach only other private repositories. That is also why
+# nothing here names a secret's value, a cluster or a registry — the secrets
+# themselves, and the server half of the process, stay in the private
+# xdevapp/ci.
+#
+# No `permissions` here, on purpose: the job then runs with what the caller
+# grants. A caller that only uploads to TestFlight grants `contents: read`; one
+# that publishes a GitHub release has to grant `contents: write`, and asking
+# for it here would refuse every caller that does not.
+
+on:
+  workflow_call:
+    inputs:
+      scheme:
+        description: The xcodebuild scheme.
+        required: true
+        type: string
+      platform:
+        description: ios or macos.
+        default: "ios"
+        type: string
+      channels:
+        description: Where the build goes, space-separated — testflight, github, or both.
+        default: "testflight"
+        type: string
+      app-dir:
+        description: The directory holding project.yml.
+        default: "."
+        type: string
+      project:
+        description: The .xcodeproj. Defaults to "<scheme>.xcodeproj".
+        default: ""
+        type: string
+      build-settings:
+        description: Extra xcodebuild settings for the TestFlight archive.
+        default: ""
+        type: string
+      testflight-configuration:
+        description: The build configuration the TestFlight archive uses.
+        default: "Release"
+        type: string
+      github-configuration:
+        description: The build configuration the GitHub build uses.
+        default: "Release"
+        type: string
+      github-build-settings:
+        description: Extra xcodebuild settings for the GitHub build.
+        default: ""
+        type: string
+      github-entitlements:
+        description: An entitlements file the GitHub build is signed with. Empty signs with none.
+        default: ""
+        type: string
+      notes-command:
+        description: A command that prints the release notes for $VERSION. Empty leaves them to GitHub.
+        default: ""
+        type: string
+      allow-adhoc:
+        description: Build for GitHub without a Developer ID certificate, and publish nothing.
+        default: false
+        type: boolean
+      forbid-info-key:
+        description: An Info.plist key that must not reach the app or its extensions.
+        default: ""
+        type: string
+      require-extensions:
+        description: Extensions that must be in the archive, by name, space-separated.
+        default: ""
+        type: string
+      prepare-command:
+        description: A command run in app-dir before anything is built.
+        default: ""
+        type: string
+      run-tests:
+        description: Run the tests before signing anything.
+        default: false
+        type: boolean
+      require-upload:
+        description: Fail when the TestFlight credentials are missing, instead of building unsigned.
+        default: true
+        type: boolean
+
+jobs:
+  release:
+    name: Build, sign and publish
+    # A macOS runner that hangs is a macOS runner billed at ten times the
+    # Linux rate for six hours, which is what the default timeout allows. An
+    # archive that has not finished in an hour is stuck, not slow.
+    timeout-minutes: 60
+    # Defaulted rather than hardcoded, so pointing IOS_RUNS_ON_JSON at the
+    # organisation's own Mac stops these minutes costing anything. The variable
+    # is read from the calling repository, and a public one must not set it:
+    # the organisation's runners do not serve public repositories, on purpose,
+    # and macOS minutes are free there anyway.
+    #
+    # `xcode-27` and not `macos-latest`: Apple answered kinobox build 241 with
+    # ITMS-90725, and `macos-latest` is the macos-26 image, which carries seven
+    # Xcodes — 26.0.1 through 26.6 — and no 27 at all, so there is nothing on it
+    # to build an iOS 27 SDK with. `xcode-27` is the image GitHub made generally
+    # available on 2026-11-23 (runner-images issue 15397): macOS 27.0.1 with
+    # Xcode 27.0, 27.1 (its default) and 27.2, and iOS 27.0/27.1/27.2
+    # simulators, which is what the test step picks a device out of. Same
+    # standard macOS runner, so the minutes cost what they cost today.
+    runs-on: ${{ fromJSON(vars.IOS_RUNS_ON_JSON || '["xcode-27"]') }}
+    steps:
+      - name: Checkout the app
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The build number is `git rev-list --count HEAD`. A shallow clone
+          # makes that 1, and 1 was accepted long ago.
+          fetch-depth: 0
+
+      - name: Build, sign and publish
+        uses: xdevapp/release/actions/release-app@v1
+        with:
+          app-dir: ${{ inputs.app-dir }}
+          scheme: ${{ inputs.scheme }}
+          platform: ${{ inputs.platform }}
+          channels: ${{ inputs.channels }}
+          project: ${{ inputs.project }}
+          build-settings: ${{ inputs.build-settings }}
+          testflight-configuration: ${{ inputs.testflight-configuration }}
+          github-configuration: ${{ inputs.github-configuration }}
+          github-build-settings: ${{ inputs.github-build-settings }}
+          github-entitlements: ${{ inputs.github-entitlements }}
+          notes-command: ${{ inputs.notes-command }}
+          allow-adhoc: ${{ inputs.allow-adhoc }}
+          forbid-info-key: ${{ inputs.forbid-info-key }}
+          require-extensions: ${{ inputs.require-extensions }}
+          prepare-command: ${{ inputs.prepare-command }}
+          run-tests: ${{ inputs.run-tests }}
+          require-upload: ${{ inputs.require-upload }}
+          github-token: ${{ github.token }}
+          asc-key-id: ${{ vars.ASC_KEY_ID }}
+          asc-issuer-id: ${{ vars.ASC_ISSUER_ID }}
+          asc-key-p8: ${{ secrets.ASC_KEY_P8 }}
+          # "IOS" in these four names is history: the two certificates sign a
+          # Mac App Store build as well, and renaming a secret means setting it
+          # again in every project.
+          dist-cert-p12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          dist-cert-password: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          dev-cert-p12: ${{ secrets.IOS_DEV_CERT_P12 }}
+          dev-cert-password: ${{ secrets.IOS_DEV_CERT_PASSWORD }}
+          devid-cert-p12: ${{ secrets.MAC_DEVID_CERT_P12 }}
+          devid-cert-password: ${{ secrets.MAC_DEVID_CERT_PASSWORD }}
+          installer-cert-p12: ${{ secrets.MAC_INSTALLER_CERT_P12 }}
+          installer-cert-password: ${{ secrets.MAC_INSTALLER_CERT_PASSWORD }}

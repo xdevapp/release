@@ -1,0 +1,203 @@
+# xdevapp/release
+
+The build-and-publish process, once, for every app in the organisation — iOS or
+macOS, private or public.
+
+Every app is built the same way: a `project.yml` that
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) turns into an Xcode project,
+then `xcodebuild`. What differs is where the build goes, and there are two
+places:
+
+| Channel | What it does | For |
+|---|---|---|
+| `testflight` | archives with Xcode, signs for the App Store, validates and uploads to App Store Connect | iOS and macOS |
+| `github` | builds a universal app, signs it with Developer ID, has Apple notarize it, and attaches a `.dmg`, a `.zip` and their checksums to a GitHub release | macOS, for an app that is public |
+
+A project names the channels it wants. The default is `testflight`.
+
+This repository is public so that a public project can call it: a private
+repository's actions reach only other private repositories. Nothing here names
+a secret's value, a cluster or a registry. The signing material itself, the
+script that hands it to each project, and the server half of the process
+(cluster access, deploys) stay in the private `xdevapp/ci`.
+
+## Attaching an app
+
+An iOS app that goes to TestFlight on every push that changes it:
+
+```yaml
+# .github/workflows/release-app.yml in the app's repository
+name: Release App
+on:
+  push:
+    branches: [master]
+    paths:                       # only what the bundle is built from
+      - "ios/Kinobox/**"
+      - "ios/project.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:                     # the build number is the commit count, and
+  group: release-app             # App Store Connect never accepts one twice
+  cancel-in-progress: false
+jobs:
+  release:
+    uses: xdevapp/release/.github/workflows/release-app.yml@v1
+    with:
+      scheme: Kinobox
+      app-dir: ios
+      run-tests: true
+    secrets: inherit
+```
+
+A public Mac app that is released by tagging it:
+
+```yaml
+# .github/workflows/release.yml in the app's repository
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+permissions:
+  contents: write                # create the release and attach the files
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    uses: xdevapp/release/.github/workflows/release-app.yml@v1
+    with:
+      scheme: nanoDLA
+      platform: macos
+      channels: github           # or "github testflight" for the Mac App Store too
+    secrets: inherit
+```
+
+`secrets: inherit` is the point of the reusable workflow: the signing secrets
+stay out of every caller. `.github/workflows/release-app.yml` lists every
+input, and `actions/release-app/action.yml` says what each one does.
+
+Three things a caller has to get right, none of which fails with a useful
+sentence:
+
+- **`permissions`.** The shared workflow declares none, so the job runs with
+  what the caller grants. The `github` channel needs `contents: write`; without
+  it the release cannot be created, and the build has already been notarized
+  by then.
+- **Inputs a button fills.** `inputs` is empty on every event but
+  `workflow_dispatch`, so `with: require-upload: ${{ inputs.require_upload }}`
+  hands a boolean-typed input an empty string on a push, and GitHub refuses the
+  whole run at validation — no job, no log. Give it an answer for the event
+  that has no button:
+  `${{ github.event_name != 'workflow_dispatch' || inputs.require_upload }}`.
+  A dispatch is therefore not a test of the push.
+- **`@v1` moves.** A change here reaches every project at once, which is the
+  intent and also the risk: run one project's button before moving the tag.
+
+## Version and build number
+
+- The **build number** is the commit count (`git rev-list --count HEAD`), for
+  both channels. App Store Connect refuses a number it has seen, and a counter
+  that only goes up needs nothing stored. That is why the checkout is not
+  shallow, and why a caller serialises its runs with `concurrency`.
+- The **version** is the tag when the run is for a tag `vX.Y.Z`, and
+  `MARKETING_VERSION` from `project.yml` otherwise. So a Mac app is released by
+  tagging it, and an iOS app that ships on every push bumps `project.yml` when
+  it wants a new version.
+
+The `github` channel publishes to the release `v<version>`, creating it (and
+the tag, at the commit being built) if it is not there. A run started again
+finds the release and replaces the files.
+
+## What the `github` channel leaves on the release
+
+`<App-Name>-<version>.dmg`, `<App-Name>-<version>.zip` and
+`<App-Name>-<version>.sha256`, where the name is the `.app`'s with spaces
+turned to dashes: `DPS-150-Control-1.2.0.zip`.
+
+- The app is universal (arm64 and x86_64), signed with Hardened Runtime and a
+  secure timestamp, notarized, and stapled — it opens on a Mac that is offline.
+- The image is signed, notarized and stapled as well: it is the file a browser
+  quarantines.
+- The `.zip` is the same stapled app. It is there for an app that updates
+  itself by replacing its own bundle, as dps-150 does.
+- An app with nested code (a framework, a helper, an extension) is refused:
+  nested code has to be signed inside-out, none of the apps has any, and the
+  script would rather stop than guess.
+
+There is no `.pkg`. Outside the Mac App Store a package has to be signed with
+a *Developer ID Installer* certificate, which is a different one from the
+*3rd Party Mac Developer Installer* that signs a store upload, and only the
+account holder can create it.
+
+## The secrets
+
+The same names in every project. Which of them a project needs depends on its
+channels; a secret that is absent is an empty string, and each step says so in
+words rather than failing on it.
+
+| Name | What it is | Channel |
+|---|---|---|
+| `ASC_KEY_ID`, `ASC_ISSUER_ID` | the App Store Connect key's two identifiers — **variables**, not secrets: they open nothing without the key, and a variable can be read back | both |
+| `ASC_KEY_P8` | the App Store Connect `.p8`, base64. Uploads to TestFlight, authorises the provisioning profile, and is what `notarytool` takes | both |
+| `IOS_DIST_CERT_P12`, `IOS_DIST_CERT_PASSWORD` | an *Apple Distribution* certificate with its key, base64, and the password it was exported with. Signs for the App Store, iOS and Mac alike — the name is history | `testflight` |
+| `IOS_DEV_CERT_P12`, `IOS_DEV_CERT_PASSWORD` | an *Apple Development* certificate. Xcode archives with a development identity and the export re-signs; without this one the archive asks Apple for another, and an individual account is allowed two | `testflight` |
+| `MAC_INSTALLER_CERT_P12`, `MAC_INSTALLER_CERT_PASSWORD` | a *3rd Party Mac Developer Installer* certificate. Signs the `.pkg` a Mac App Store upload is | `testflight`, macOS |
+| `MAC_DEVID_CERT_P12`, `MAC_DEVID_CERT_PASSWORD` | a *Developer ID Application* certificate. Signs what does not go through the store | `github` |
+
+Where they come from is not this repository's business: `xdevapp/ci` holds one
+sealed copy of each and writes them to the projects.
+
+**Developer ID is the one never to re-issue lightly.** Revoking it stops every
+copy already downloaded from opening, and an app that updates itself checks the
+new build against the identity that signed the old one.
+
+## Where it runs
+
+`runs-on` is `vars.IOS_RUNS_ON_JSON` of the calling repository, and the
+GitHub-hosted `xcode-27` image when that is empty.
+
+- A **private** project sets the variable to the organisation's own Mac
+  (`["self-hosted","macOS","xcode-27"]`): a hosted macOS minute costs ten on a
+  private repository.
+- A **public** project leaves it empty. The organisation's runners do not
+  serve public repositories, on purpose — a pull request from a fork would run
+  a stranger's code on that Mac — and hosted macOS minutes are free there.
+
+On a Mac of our own the process uses the Xcode that is selected, expects
+`xcodegen` to be installed, puts the certificates in a keychain of the run's
+own, and removes only what it wrote.
+
+## By hand
+
+The scripts are the ones the runner uses, so a build on a laptop is the same
+process. From the directory that holds `project.yml`:
+
+```sh
+# to TestFlight (without ASC_KEY_ID and ASC_ISSUER_ID it archives and stops)
+APP_SCHEME=Kinobox APP_BUILD_SETTINGS=KINOBOX_DEVICE_TOKEN= \
+  ~/Code/release/actions/release-app/release-testflight.sh
+
+# a notarized Mac build into ./dist, signed with the Developer ID in the keychain
+ASC_KEY_ID=... ASC_ISSUER_ID=... APP_SCHEME=nanoDLA \
+  ~/Code/release/actions/release-app/release-github.sh dist
+
+# the same without a certificate: signed to run locally, for looking at
+ALLOW_ADHOC=true APP_SCHEME=nanoDLA \
+  ~/Code/release/actions/release-app/release-github.sh dist
+```
+
+The `.p8` belongs in `~/.appstoreconnect/private_keys/AuthKey_<id>.p8`, mode
+600, where `altool` and these scripts look for it.
+
+## What has been exercised
+
+| | |
+|---|---|
+| `testflight`, iOS | in use: kinobox, filmslot, apdx, on GitHub's runners and on the organisation's own |
+| `testflight`, macOS | written, not run. The first Mac App Store upload through it will find what it got wrong |
+| `github` | written, not run |
+
+A line moves up this table when a project has shipped through it, and not
+before.

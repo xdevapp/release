@@ -1,0 +1,62 @@
+name: Check
+
+# This repository has no app of its own to build, so what it can check is the
+# shell and the picker — and it must, because a mistake here breaks every
+# project at once. The release process itself is exercised by the projects: a
+# `workflow_dispatch` on one of them is the integration test.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Shell
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck -s sh actions/release-app/release-testflight.sh actions/release-app/release-github.sh
+
+      - name: The simulator picker's own assertions
+        run: python3 actions/release-app/pick-simulator.py --check
+
+      - name: The action and the workflows parse
+        # A YAML mistake in a reusable workflow is only found by the project
+        # that calls it, in a ten-minute macOS run. Here it costs seconds.
+        # Ruby's YAML rather than Python's: the runner image ships ruby, and
+        # pyyaml is not in the system python on either this image or a Mac, so
+        # a check written with it passes here and fails where it is read back.
+        run: |
+          ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' \
+            actions/release-app/action.yml \
+            .github/workflows/release-app.yml .github/workflows/check.yml
+
+      - name: Every input the workflow passes is one the action takes
+        # The two lists are kept by hand, and an input the action does not
+        # declare is dropped with a warning nobody reads.
+        run: |
+          ruby -ryaml -e '
+            action = YAML.load_file("actions/release-app/action.yml")["inputs"].keys
+            step = YAML.load_file(".github/workflows/release-app.yml")["jobs"]["release"]["steps"].find { |s| s["uses"].to_s.include?("actions/release-app") }
+            unknown = step["with"].keys - action
+            abort("the workflow passes inputs the action does not take: #{unknown.join(", ")}") unless unknown.empty?
+            puts "#{step["with"].size} inputs passed, all declared"
+          '
+
+      - name: Nothing here that belongs in the private repository
+        # This repository is public. A certificate, a key or a sealed value
+        # committed here is published, for ever, whatever is done afterwards.
+        run: |
+          bad=$(git ls-files | grep -Ei '\.(p12|p8|enc|pem|key|mobileprovision|provisionprofile)$|(^|/)secrets/|kubeconfig' || true)
+          [ -z "$bad" ] || { echo "these do not belong in a public repository:"; echo "$bad"; exit 1; }
+          if git grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|U2FsdGVkX1' -- . ':!.github/workflows/check.yml'; then
+            echo "key material, or a sealed value, in a tracked file"
+            exit 1
+          fi
