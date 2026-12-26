@@ -72,6 +72,12 @@ inputs:
   github-token:
     description: The token that creates the GitHub release (github.token).
     default: ""
+  testflight-notes:
+    description: >
+      A text file in app-dir that becomes the build's "What to Test" in
+      TestFlight. Empty writes none. A failure to write it is a warning: the
+      build is already uploaded by then.
+    default: ""
   forbid-info-key:
     description: >
       An Info.plist key that must not reach the bundle. Checked in the app and
@@ -504,6 +510,7 @@ runs:
         APP_BUILD_SETTINGS: ${{ inputs.build-settings }}
         APP_FORBID_INFO_KEY: ${{ inputs.forbid-info-key }}
         APP_REQUIRE_EXTENSIONS: ${{ inputs.require-extensions }}
+        APP_TESTFLIGHT_NOTES: ${{ inputs.testflight-notes }}
         APP_VERSION: ${{ steps.plan.outputs.version }}
       run: |
         "$GITHUB_ACTION_PATH/release-testflight.sh" "$RUNNER_TEMP/archive"

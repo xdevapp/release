@@ -89,6 +89,10 @@ on:
         description: Build for GitHub without a Developer ID certificate, and publish nothing.
         default: false
         type: boolean
+      testflight-notes:
+        description: A text file in app-dir that becomes the build's "What to Test" in TestFlight.
+        default: ""
+        type: string
       forbid-info-key:
         description: An Info.plist key that must not reach the app or its extensions.
         default: ""
@@ -156,6 +160,7 @@ jobs:
           notes-command: ${{ inputs.notes-command }}
           auto-version: ${{ inputs.auto-version }}
           allow-adhoc: ${{ inputs.allow-adhoc }}
+          testflight-notes: ${{ inputs.testflight-notes }}
           forbid-info-key: ${{ inputs.forbid-info-key }}
           require-extensions: ${{ inputs.require-extensions }}
           prepare-command: ${{ inputs.prepare-command }}

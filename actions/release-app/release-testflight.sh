@@ -32,6 +32,12 @@
 #   APP_REQUIRE_EXTENSIONS
 #                       extensions that must be in the archive, by name without
 #                       ".appex", space-separated (apdx passes ApdxShare).
+#   APP_TESTFLIGHT_NOTES
+#                       a text file, relative to this directory, that becomes
+#                       the build's "What to Test" in TestFlight. Written after
+#                       the upload by testflight-notes.py. A failure there is a
+#                       warning and not a failed release: the build is already
+#                       with Apple by then, and its number is spent.
 #   ASC_KEY_ID          with ASC_ISSUER_ID and the .p8 in place, this uploads.
 #   ASC_ISSUER_ID       without them it archives and stops, which is what a
 #                       laptop wants.
@@ -217,6 +223,11 @@ PLIST
   xcrun altool --upload-app -f "$upload" -t "$altool_type" \
     --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
   echo "uploaded $version ($build) to TestFlight"
+  if [ -n "${APP_TESTFLIGHT_NOTES:-}" ]; then
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$archive/Info.plist")
+    python3 "$(dirname "$0")/testflight-notes.py" "$bundle_id" "$version" "$build" "$APP_TESTFLIGHT_NOTES" ||
+      echo "::warning::$version ($build) is uploaded, but its TestFlight notes were not written: see above"
+  fi
 else
   echo "set ASC_KEY_ID and ASC_ISSUER_ID to upload, or use Xcode:"
   echo "  Window -> Organizer -> $APP_SCHEME -> Distribute App"

@@ -98,6 +98,13 @@ sentence:
   that has no button:
   `${{ github.event_name != 'workflow_dispatch' || inputs.require_upload }}`.
   A dispatch is therefore not a test of the push.
+- **`testflight-notes` is a file, and it is optional.** `with: testflight-notes:
+  TESTFLIGHT.txt` names a text file in `app-dir`; after the upload its text
+  becomes the build's "What to Test" (`actions/release-app/testflight-notes.py`,
+  which waits up to twenty minutes for App Store Connect to list the build).
+  Failing to write it is a warning, not a failed release: the build is already
+  uploaded and its number spent. The project rewrites the file for each
+  release; nothing here composes it.
 - **`@v1` moves.** A change here reaches every project at once, which is the
   intent and also the risk: run one project's button before moving the tag.
 

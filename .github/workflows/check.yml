@@ -27,6 +27,9 @@ jobs:
       - name: The simulator picker's own assertions
         run: python3 actions/release-app/pick-simulator.py --check
 
+      - name: The TestFlight notes writer signs a token Apple's format accepts
+        run: python3 actions/release-app/testflight-notes.py --selftest
+
       - name: The action and the workflows parse
         # A YAML mistake in a reusable workflow is only found by the project
         # that calls it, in a ten-minute macOS run. Here it costs seconds.
